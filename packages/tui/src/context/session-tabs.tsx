@@ -102,14 +102,34 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
       renderer.off("blur", onBlur)
     })
 
+    // The location scope keys tabs by the location the TUI is pointed at rather than the launch cwd.
+    const scopedLocation = () => locationKey(location.ref ?? data.location.default())
+
     function state() {
-      if (config.tabs.scope === "cwd") return store.cwd[paths.cwd] ?? fallback
-      return store.global
+      if (config.tabs.scope === "global") return store.global
+      if (config.tabs.scope === "location") return store.cwd[scopedLocation()] ?? fallback
+      return store.cwd[paths.cwd] ?? fallback
+    }
+
+    // Under the location scope a session only joins the strip of the location it belongs to, so a session
+    // opened from another directory never lands in this strip and closing it never touches its own.
+    const inScope = (sessionID: string) => {
+      if (config.tabs.scope !== "location") return true
+      const session = data.session.get(sessionID)
+      return session !== undefined && locationKey(session.location) === scopedLocation()
     }
 
     function update(mutation: (draft: TabsState) => void) {
       const scope = config.tabs.scope
-      void updateStore((draft) => mutation(scope === "cwd" ? (draft.cwd[paths.cwd] ??= empty()) : draft.global)).catch(
+      void updateStore((draft) =>
+        mutation(
+          scope === "global"
+            ? draft.global
+            : scope === "location"
+              ? (draft.cwd[scopedLocation()] ??= empty())
+              : (draft.cwd[paths.cwd] ??= empty()),
+        ),
+      ).catch(
         // Failed writes lose only tab layout, but silence would hide tabs resetting every launch.
         (error) => console.error("Failed to persist session tabs", error),
       )
@@ -209,16 +229,23 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
       },
     })
 
-    // Shared storage updates must not re-admit a tab unless this client changes route or scope.
+    // Shared storage updates must not re-admit a tab unless this client changes route or scope. The routed
+    // session's root location is a source so a session whose info loads late still re-runs the admission
+    // check; reads inside the handler are untracked under on().
     createEffect(
       on(
         [
           () => (enabled() && route.data.type === "session" ? route.data.sessionID : undefined),
           () => config.tabs.scope,
+          () => {
+            const routed = enabled() && route.data.type === "session" ? route.data.sessionID : undefined
+            return routed === undefined || routed === "dummy" ? undefined : data.session.get(root(routed))?.location
+          },
         ],
         ([routed]) => {
           if (!routed || routed === "dummy") return
           const sessionID = root(routed)
+          if (!inScope(sessionID)) return
           cancelledTabs.delete(sessionID)
           history = recordSessionTabHistory(history, sessionID)
           if (state().tabs.some((tab) => tab.sessionID === sessionID)) return
@@ -431,7 +458,7 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
       open(sessionID: string) {
         if (!enabled()) return
         const session = root(sessionID)
-        if (state().tabs.some((tab) => tab.sessionID === session)) return
+        if (!inScope(session) || state().tabs.some((tab) => tab.sessionID === session)) return
         cancelledTabs.delete(session)
         update((draft) => {
           draft.tabs = openSessionTab(draft.tabs, { sessionID: session, title: title(session) })
