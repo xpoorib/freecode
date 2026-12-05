@@ -41,6 +41,7 @@ async function renderSessionTabs(
     newLocation?: "launch" | "inherit"
     launchDirectory?: string
     tabsEnabled?: boolean
+    tabsScope?: "global" | "cwd" | "location"
     viewFailures?: number
     experimental?: Record<string, boolean>
   },
@@ -135,7 +136,10 @@ async function renderSessionTabs(
   let storage!: ReturnType<typeof useStorage>
   let config!: ReturnType<typeof useConfig>
   let configuration = {
-    tabs: { mode: options?.tabsEnabled === false ? ("off" as const) : ("on" as const) },
+    tabs: {
+      mode: options?.tabsEnabled === false ? ("off" as const) : ("on" as const),
+      scope: options?.tabsScope,
+    },
     experimental: options?.experimental,
     session: { new_location: options?.newLocation ?? "launch" },
   }
@@ -858,6 +862,57 @@ test("add inherits the current session location when configured", async () => {
     await wait(() => setup.tabs.current() === "first" && setup.data.session.get("first") !== undefined)
     setup.tabs.add()
     expect(setup.route.data).toEqual({ type: "home", location: { directory: worktree } })
+  } finally {
+    await setup.destroy()
+  }
+})
+
+test("location scope keeps sessions of other directories out of the strip", async () => {
+  const setup = await renderSessionTabs("first", {
+    tabsScope: "location",
+    sessionDirectories: { second: `${directory}/other` },
+  })
+  try {
+    await setup.data.session.sync("first")
+    await wait(() => setup.tabs.tabs().some((tab) => tab.sessionID === "first"))
+    // A session from another directory joins no strip at all.
+    setup.route.navigate({ type: "session", sessionID: "second" })
+    await setup.data.session.sync("second")
+    await Bun.sleep(20)
+    expect(setup.tabs.tabs().map((tab) => tab.sessionID)).toEqual(["first"])
+    // Closing it navigates away without touching the strip or any persisted state.
+    setup.tabs.close("second")
+    await wait(() => setup.route.data.type !== "session" || setup.route.data.sessionID !== "second")
+    expect(setup.tabs.tabs().map((tab) => tab.sessionID)).toEqual(["first"])
+    // A session of the current directory still joins the strip.
+    setup.route.navigate({ type: "session", sessionID: "third" })
+    await setup.data.session.sync("third")
+    await wait(() => setup.tabs.tabs().some((tab) => tab.sessionID === "third"))
+    const stored = await Bun.file(path.join(setup.state, "test", "tui", "tabs.json")).json()
+    expect(Object.keys(stored.cwd)).toEqual([JSON.stringify([directory, null])])
+    expect(stored.cwd[JSON.stringify([directory, null])].tabs.map((tab: { sessionID: string }) => tab.sessionID)).toEqual(
+      ["first", "third"],
+    )
+  } finally {
+    await setup.destroy()
+  }
+})
+
+test("location scope ignores tab opens for sessions of other directories", async () => {
+  const setup = await renderSessionTabs("first", {
+    tabsScope: "location",
+    sessionDirectories: { second: `${directory}/other` },
+  })
+  try {
+    await setup.data.session.sync("first")
+    await wait(() => setup.tabs.tabs().some((tab) => tab.sessionID === "first"))
+    await setup.data.session.sync("second")
+    setup.tabs.open("second")
+    await Bun.sleep(20)
+    expect(setup.tabs.tabs().map((tab) => tab.sessionID)).toEqual(["first"])
+    await setup.data.session.sync("third")
+    setup.tabs.open("third")
+    await wait(() => setup.tabs.tabs().some((tab) => tab.sessionID === "third"))
   } finally {
     await setup.destroy()
   }

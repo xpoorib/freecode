@@ -173,10 +173,10 @@ export const settings: Setting[] = [
     title: "Scope",
     category: "Tabs",
     path: ["tabs", "scope"],
-    description: "Whether tabs are per directory or shared everywhere",
+    description: "Whether tabs are per directory, per location, or shared everywhere",
     default: "cwd",
-    values: ["cwd", "global"],
-    labels: ["current directory", "global"],
+    values: ["cwd", "location", "global"],
+    labels: ["current directory", "current location", "global"],
   },
   {
     title: "Layout",

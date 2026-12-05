@@ -42,7 +42,7 @@ export function DialogSessionList() {
   const [search, setSearch] = createDebouncedSignal("", 150)
   const [toDelete, setToDelete] = createSignal<string>()
   const [prefs, updatePrefs] = useStorage().store("session-list", {
-    initial: { allProjects: config.tabs?.scope !== "cwd" },
+    initial: { allProjects: config.tabs?.scope === "global" },
   })
   const allProjects = () => prefs.allProjects
   const pickerLocation = () =>
