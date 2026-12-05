@@ -1249,6 +1249,34 @@ describe("Automation", () => {
     }),
   )
 
+  it.effect("keeps the scheduler running when a failed database statement kills an iteration", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const automation = yield* automations.create({
+        sessionID,
+        name: "resilient",
+        trigger: { type: "at", at: "in 1 minute" },
+        action: prompt("resilient"),
+      })
+      const { db } = yield* Database.Service
+      // Every INSERT into kv fails until disarmed, so the lease claim that opens each iteration fails like the
+      // transient storage error that used to end the scheduler for the life of the process.
+      yield* db.run(
+        "CREATE TRIGGER inject_lease_failure BEFORE INSERT ON kv BEGIN SELECT RAISE(ABORT, 'injected sqlite failure'); END",
+      )
+      const fiber = yield* Effect.forkChild(automations.run)
+      yield* Effect.yieldNow
+      expect(yield* automations.get(automation.id)).toMatchObject({ status: "active", runCount: 0 })
+      yield* db.run("DROP TRIGGER inject_lease_failure")
+      yield* TestClock.adjust("2 minutes")
+      yield* Effect.yieldNow
+      // The iteration after the failed one reclaims the lease and runs the due automation.
+      expect(yield* pendingIDs).toEqual([messageID(automation, 1)])
+      expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", runCount: 1, lastOutcome: "fired" })
+      yield* Fiber.interrupt(fiber)
+    }),
+  )
+
   it.effect("wakes a Session on start when its automation prompt was never claimed", () =>
     Effect.gen(function* () {
       const automations = yield* setup()

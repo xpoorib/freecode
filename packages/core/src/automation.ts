@@ -146,6 +146,8 @@ const LEADER_TTL = 2 * MAX_SLEEP
 const DISABLED_RETRY = HOUR
 /** How long an automation whose prompt failed waits before trying again. */
 const FAILED_RETRY = 5 * MINUTE
+/** How long the loop waits after an iteration died on a failed database statement, so a broken database is not polled in a spin. */
+const LOOP_RETRY = 10_000
 const TICK_CONCURRENCY = 4
 
 const duration = (value: string) =>
@@ -1032,7 +1034,21 @@ const layer = Layer.effect(
       if (wait > 0) yield* doorbell.await.pipe(Effect.timeoutOption(wait))
     })
 
-    const run = Effect.forever(loop).pipe(Effect.ensuring(releaseLeader))
+    // The loop's own bookkeeping (lease claim, row probes, next wake) runs through orDie'd database calls, so one
+    // failed SQLite statement would otherwise defect out of Effect.forever and end the scheduler for the life of
+    // the process, leaving every automation in the database due but never run. Log the failed iteration and try
+    // again after a pause. Interrupts still propagate, so shutdown is never swallowed.
+    const run = loop.pipe(
+      Effect.catchCauseIf(
+        (cause) => !Cause.hasInterrupts(cause),
+        (cause) =>
+          Effect.logError("automation scheduler iteration failed; retrying", { cause }).pipe(
+            Effect.flatMap(() => Effect.sleep(LOOP_RETRY)),
+          ),
+      ),
+      Effect.forever,
+      Effect.ensuring(releaseLeader),
+    )
 
     const resolveZone = (tz: string | undefined) => {
       if (tz === undefined) return Effect.succeed(DateTime.zoneMakeLocal())
